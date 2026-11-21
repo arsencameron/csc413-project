@@ -4,8 +4,9 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 
-# dataset and model weights stay out of git
+# raw dataset and model weights stay out of git; the cleaned dataset is small enough to track
 data/*
 !data/.gitkeep
+!data/fi2010.npz
 checkpoints/
 *.pt
