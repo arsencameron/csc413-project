@@ -1,224 +1,98 @@
+"""Train a model, keep the epoch with the best validation macro-F1, score it once on test, log the run."""
 import argparse
-from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-from importlib.metadata import version
-import math
-from pathlib import Path
-import platform
+import json
 import random
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
 import torch
-from torch import nn
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
+from torch.nn.functional import cross_entropy
 
-from lob.metrics import CLASS_MAPPING, compute_metrics
-from lob.models import build_model
-from lob.run_logging import append_run, git_metadata
+from lob.data import HORIZONS, make_loaders
+from lob.models import MODELS
 
-
-@dataclass(frozen=True)
-class TrainConfig:
-    model: str = "linear"
-    source: str = "stub"
-    data_path: str = "data/fi2010.npz"
-    T: int = 100
-    k: int = 10
-    seed: int = 42
-    epochs: int = 5
-    batch_size: int = 64
-    lr: float = 0.001
-    device: str = "cpu"
-    checkpoint_dir: str = "checkpoints"
-    results_file: str = "results/runs.jsonl"
-
-    def validate(self):
-        if self.source not in ("stub", "fi2010"):
-            raise ValueError("source must be stub or fi2010")
-        if any(type(value) is not int or value <= 0 for value in (self.T, self.epochs, self.batch_size)):
-            raise ValueError("T, epochs, and batch_size must be positive integers")
-        if type(self.k) is not int or self.k not in (10, 20, 30, 50, 100):
-            raise ValueError("k must be one of 10, 20, 30, 50, 100")
-        if type(self.seed) is not int or not 0 <= self.seed < 2**32:
-            raise ValueError("seed must be an integer in [0, 2**32)")
-        if not math.isfinite(self.lr) or self.lr <= 0:
-            raise ValueError("lr must be positive and finite")
-        if self.device not in ("cpu", "cuda", "mps"):
-            raise ValueError("device must be cpu, cuda, or mps")
-        if self.device == "cuda" and not torch.cuda.is_available():
-            raise ValueError("CUDA is not available")
-        if self.device == "mps" and not torch.backends.mps.is_available():
-            raise ValueError("MPS is not available")
-
-
-def seed_everything(seed):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-
-
-def train_epoch(model, loader, optimizer, device):
-    model.train()
-    loss_sum, count = 0.0, 0
-    criterion = nn.CrossEntropyLoss()
-    for x, y in loader:
-        x, y = x.to(device), y.to(device)
-        optimizer.zero_grad(set_to_none=True)
-        loss = criterion(model(x), y)
-        if not torch.isfinite(loss).item():
-            raise ValueError("Non-finite training loss")
-        loss.backward()
-        optimizer.step()
-        loss_sum += loss.item() * y.size(0)
-        count += y.size(0)
-    if not count:
-        raise ValueError("Training loader is empty")
-    return loss_sum / count
+ROOT = Path(__file__).resolve().parent.parent
+CLASSES = [0, 1, 2]  # down, stationary, up
 
 
 @torch.no_grad()
 def evaluate(model, loader, device):
+    """Loss, macro-F1, accuracy, per-class precision and recall, and confusion matrix over a whole loader."""
     model.eval()
-    truth, predictions = [], []
-    loss_sum, count = 0.0, 0
-    criterion = nn.CrossEntropyLoss()
-    for x, y in loader:
-        x, y = x.to(device), y.to(device)
-        logits = model(x)
-        loss = criterion(logits, y)
-        if not torch.isfinite(loss).item():
-            raise ValueError("Non-finite evaluation loss")
-        loss_sum += loss.item() * y.size(0)
-        count += y.size(0)
-        truth.append(y.cpu())
-        predictions.append(logits.argmax(dim=1).cpu())
-    if not count:
-        raise ValueError("Evaluation loader is empty")
-    return {
-        **compute_metrics(torch.cat(truth).numpy(), torch.cat(predictions).numpy()),
-        "loss": loss_sum / count,
-    }
+    logits, truth = map(torch.cat, zip(*[(model(x.to(device)).cpu(), y) for x, y in loader]))
+    pred = logits.argmax(1)
+    precision, recall, f1, _ = precision_recall_fscore_support(truth, pred, labels=CLASSES, zero_division=0)
+    return {"loss": cross_entropy(logits, truth).item(),
+            "macro_f1": float(f1.mean()),
+            "accuracy": float(accuracy_score(truth, pred)),
+            "per_class_precision": precision.tolist(),
+            "per_class_recall": recall.tolist(),
+            "confusion_matrix": confusion_matrix(truth, pred, labels=CLASSES).tolist()}
 
 
-def train(model, train_loader, val_loader, test_loader, config, *, data_metadata=None):
-    config.validate()
-    split_sizes = {
-        name: len(loader.dataset)
-        for name, loader in zip(("train", "validation", "test"), (train_loader, val_loader, test_loader))
-    }
-    if not all(split_sizes.values()):
-        raise ValueError("Train, validation, and test datasets must be nonempty")
-    seed_everything(config.seed)
-    device = torch.device(config.device)
+def train(model, loaders, args):
+    """Returns the run record that is appended to the results file."""
+    train_loader, val_loader, test_loader = loaders
+    device = torch.device(args.device)
     model.to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     run_id = uuid4().hex
-    checkpoint_path = (Path(config.checkpoint_dir) / run_id / "best.pt").resolve()
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=False)
-    resolved_config = {**asdict(config), "optimizer": "Adam"}
-    metadata = dict(data_metadata or {})
-    best_f1 = -math.inf
-    for epoch in range(1, config.epochs + 1):
-        train_loss = train_epoch(model, train_loader, optimizer, device)
-        validation = evaluate(model, val_loader, device)
-        score = validation["macro_f1"]
-        if not math.isfinite(score) or not 0 <= score <= 1:
-            raise ValueError("Validation macro-F1 must be finite and in [0, 1]")
-        if score > best_f1:
-            best_f1 = score
-            torch.save({
-                "model_state": model.state_dict(),
-                "optimizer_state": optimizer.state_dict(),
-                "epoch": epoch,
-                "validation_metrics": validation,
-                "config": resolved_config,
-                "class_mapping": CLASS_MAPPING,
-                "data_metadata": metadata,
-                "split_sizes": split_sizes,
-            }, checkpoint_path)
-        print(
-            f"Epoch {epoch}/{config.epochs} train_loss={train_loss:.4f} "
-            f"val_loss={validation['loss']:.4f} val_macro_f1={score:.4f}"
-        )
+    checkpoint = Path(args.checkpoint_dir) / run_id / "best.pt"
+    checkpoint.parent.mkdir(parents=True)
 
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    model.load_state_dict(checkpoint["model_state"])
-    test_metrics = evaluate(model, test_loader, device)
-    record = {
-        "run_id": run_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "config": resolved_config,
-        "seed": config.seed,
-        "model": config.model,
-        "T": config.T,
-        "k": config.k,
-        "source": config.source,
-        "class_mapping": CLASS_MAPPING,
-        "data_metadata": metadata,
-        "split_sizes": split_sizes,
-        "best_epoch": checkpoint["epoch"],
-        "validation_metrics": checkpoint["validation_metrics"],
-        "test_metrics": test_metrics,
-        "checkpoint_path": str(checkpoint_path),
-        "device": str(device),
-        "versions": {
-            "python": platform.python_version(),
-            **{package: version(package) for package in ("torch", "numpy", "scikit-learn")},
-        },
-        "git": git_metadata(),
-    }
-    append_run(config.results_file, record)
-    print(f"Best epoch: {record['best_epoch']}; test_macro_f1={test_metrics['macro_f1']:.4f}")
-    print(f"Checkpoint: {checkpoint_path}")
-    print(f"Results: {Path(config.results_file).resolve()}")
+    best = {"macro_f1": -1.0}
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        loss_sum = 0.0
+        for x, y in train_loader:
+            optimizer.zero_grad()
+            loss = cross_entropy(model(x.to(device)), y.to(device))
+            loss.backward()
+            optimizer.step()
+            loss_sum += loss.item() * len(y)
+        val = evaluate(model, val_loader, device)
+        print(f"epoch {epoch}/{args.epochs} train_loss={loss_sum / len(train_loader.dataset):.4f} "
+              f"val_loss={val['loss']:.4f} val_macro_f1={val['macro_f1']:.4f}")
+        if val["macro_f1"] > best["macro_f1"]:
+            best = {**val, "epoch": epoch}
+            torch.save(model.state_dict(), checkpoint)
+
+    model.load_state_dict(torch.load(checkpoint, map_location=device))
+    test = evaluate(model, test_loader, device)
+    print(f"best epoch {best['epoch']}: test_macro_f1={test['macro_f1']:.4f} test_accuracy={test['accuracy']:.4f}")
+
+    record = {"run_id": run_id, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              **vars(args), "val": best, "test": test, "checkpoint": str(checkpoint),
+              "git": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                    capture_output=True, text=True).stdout.strip()}
+    Path(args.results_file).parent.mkdir(parents=True, exist_ok=True)
+    with open(args.results_file, "a") as f:
+        f.write(json.dumps(record) + "\n")
     return record
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train a LOB classifier and log its best-checkpoint metrics")
-    parser.add_argument("--source", choices=["stub", "fi2010"], required=True)
-    parser.add_argument("--data-path", default="data/fi2010.npz")
-    parser.add_argument("--model", choices=["linear"], default="linear")
-    parser.add_argument("--T", type=int, default=100)
-    parser.add_argument("--k", type=int, choices=[10, 20, 30, 50, 100], default=10)
-    parser.add_argument("--seed", type=int, default=42)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=MODELS, default="linear")
+    parser.add_argument("--T", type=int, default=100, help="snapshots per window")
+    parser.add_argument("--k", type=int, choices=HORIZONS, default=10, help="label horizon")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=0.001)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="cpu")
-    parser.add_argument("--checkpoint-dir", default="checkpoints")
-    parser.add_argument("--results-file", default="results/runs.jsonl")
-    config = TrainConfig(**vars(parser.parse_args()))
-    try:
-        config.validate()
-    except ValueError as error:
-        parser.error(str(error))
+    parser.add_argument("--checkpoint-dir", default=str(ROOT / "checkpoints"))
+    parser.add_argument("--results-file", default=str(ROOT / "results" / "runs.jsonl"))
+    args = parser.parse_args()
 
-    seed_everything(config.seed)
-    loader_args = {"T": config.T, "k": config.k, "batch_size": config.batch_size, "seed": config.seed}
-    if config.source == "stub":
-        from lob.stub_data import make_loaders
-
-        loaders = make_loaders(**loader_args)
-        metadata = {
-            "kind": "synthetic",
-            "normalization": None,
-            "split": "independent_random_tensors",
-            "horizon_semantics": "k is validated but does not define a synthetic forecasting target",
-        }
-    else:
-        from lob.data import make_loaders
-
-        try:
-            loaders = make_loaders(data_path=config.data_path, **loader_args)
-        except (FileNotFoundError, ValueError) as error:
-            parser.error(str(error))
-        metadata = loaders[0].dataset.metadata
-        print(f"FI-2010 windows: {metadata['windowing']['window_counts']}")
-        for limitation in metadata["windowing"]["limitations"]:
-            print(f"Data limitation: {limitation}")
-    model = build_model(config.model)
-    train(model, *loaders, config, data_metadata=metadata)
+    random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
+    loaders = make_loaders(T=args.T, k=args.k, batch_size=args.batch_size, seed=args.seed)
+    print("windows:", {name: len(loader.dataset) for name, loader in zip(("train", "val", "test"), loaders)})
+    train(MODELS[args.model](), loaders, args)
 
 
 if __name__ == "__main__":

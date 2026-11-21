@@ -1,7 +1,10 @@
+"""Models. Each takes a (batch, T, 40) window and returns (batch, 3) logits."""
 from torch import nn
 
 
 class LastSnapshotLinear(nn.Module):
+    """Linear classifier on the most recent snapshot only."""
+
     def __init__(self):
         super().__init__()
         self.classifier = nn.Linear(40, 3)
@@ -10,7 +13,4 @@ class LastSnapshotLinear(nn.Module):
         return self.classifier(x[:, -1, :])
 
 
-def build_model(name):
-    if name == "linear":
-        return LastSnapshotLinear()
-    raise ValueError(f"Unknown model {name!r}; available models: linear")
+MODELS = {"linear": LastSnapshotLinear}
