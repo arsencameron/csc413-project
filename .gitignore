@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+
+# dataset and model weights stay out of git
+data/*
+!data/.gitkeep
+checkpoints/
+*.pt
