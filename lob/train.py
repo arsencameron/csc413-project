@@ -21,6 +21,7 @@ from lob.run_logging import append_run, git_metadata
 class TrainConfig:
     model: str = "linear"
     source: str = "stub"
+    data_path: str = "data/fi2010.npz"
     T: int = 100
     k: int = 10
     seed: int = 42
@@ -32,6 +33,8 @@ class TrainConfig:
     results_file: str = "results/runs.jsonl"
 
     def validate(self):
+        if self.source not in ("stub", "fi2010"):
+            raise ValueError("source must be stub or fi2010")
         if any(type(value) is not int or value <= 0 for value in (self.T, self.epochs, self.batch_size)):
             raise ValueError("T, epochs, and batch_size must be positive integers")
         if type(self.k) is not int or self.k not in (10, 20, 30, 50, 100):
@@ -173,7 +176,8 @@ def train(model, train_loader, val_loader, test_loader, config, *, data_metadata
 
 def main():
     parser = argparse.ArgumentParser(description="Train a LOB classifier and log its best-checkpoint metrics")
-    parser.add_argument("--source", choices=["stub"], required=True)
+    parser.add_argument("--source", choices=["stub", "fi2010"], required=True)
+    parser.add_argument("--data-path", default="data/fi2010.npz")
     parser.add_argument("--model", choices=["linear"], default="linear")
     parser.add_argument("--T", type=int, default=100)
     parser.add_argument("--k", type=int, choices=[10, 20, 30, 50, 100], default=10)
@@ -190,20 +194,31 @@ def main():
     except ValueError as error:
         parser.error(str(error))
 
-    from lob.stub_data import make_loaders
-
     seed_everything(config.seed)
-    loaders = make_loaders(T=config.T, k=config.k, batch_size=config.batch_size, seed=config.seed)
-    model = build_model(config.model)
-    train(
-        model, *loaders, config,
-        data_metadata={
+    loader_args = {"T": config.T, "k": config.k, "batch_size": config.batch_size, "seed": config.seed}
+    if config.source == "stub":
+        from lob.stub_data import make_loaders
+
+        loaders = make_loaders(**loader_args)
+        metadata = {
             "kind": "synthetic",
             "normalization": None,
             "split": "independent_random_tensors",
             "horizon_semantics": "k is validated but does not define a synthetic forecasting target",
-        },
-    )
+        }
+    else:
+        from lob.data import make_loaders
+
+        try:
+            loaders = make_loaders(data_path=config.data_path, **loader_args)
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
+        metadata = loaders[0].dataset.metadata
+        print(f"FI-2010 windows: {metadata['windowing']['window_counts']}")
+        for limitation in metadata["windowing"]["limitations"]:
+            print(f"Data limitation: {limitation}")
+    model = build_model(config.model)
+    train(model, *loaders, config, data_metadata=metadata)
 
 
 if __name__ == "__main__":

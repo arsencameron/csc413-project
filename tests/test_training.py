@@ -182,7 +182,7 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual([rows[0][key] for key in ("T", "k", "seed", "source")], [7, 50, 9, "stub"])
             self.assertTrue(Path(rows[0]["checkpoint_path"]).is_file())
             completed = subprocess.run(
-                command + ["--source", "fi2010"], capture_output=True, text=True, timeout=120
+                command + ["--source", "unknown"], capture_output=True, text=True, timeout=120
             )
             self.assertNotEqual(completed.returncode, 0)
             self.assertEqual(len(results.read_text().splitlines()), 1)
