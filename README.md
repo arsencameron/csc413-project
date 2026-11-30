@@ -42,7 +42,7 @@ Run from the repository root:
 
 ```bash
 python -m lob.train --model linear --T 100 --k 10 --epochs 5
-python -m lob.train --model deeplob --T 100 --k 10 --epochs 20 --batch-size 512 --device mps
+python -m lob.train --model deeplob --T 100 --k 10 --epochs 40 --batch-size 64 --lr 1e-3 --seed 42 --device cuda
 ```
 
 Each run keeps the epoch with the best validation macro-F1, scores it once on test, saves the weights under `checkpoints/`, and appends one line to `results/runs.jsonl`. Use `--device cuda` on Colab. See `python -m lob.train --help` for all options.
