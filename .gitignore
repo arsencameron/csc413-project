@@ -11,3 +11,4 @@ data/*
 !data/fi2010_raw.zip
 checkpoints/
 *.pt
+logs/
