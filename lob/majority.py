@@ -13,7 +13,7 @@ from lob.train import ROOT, evaluate
 class MajorityClass(nn.Module):
     """Majority-class baseline: same logits (log training class frequencies) for every input.
 
-    Not in MODELS: it has no trainable parameters, so run it with `python -m lob.baselines`.
+    Not in MODELS: it has no trainable parameters, so run it with `python -m lob.majority`.
     """
 
     def __init__(self, train_labels):

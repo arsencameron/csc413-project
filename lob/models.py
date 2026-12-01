@@ -19,7 +19,7 @@ class LastSnapshotLinear(nn.Module):
 class DeepLOBFrontEnd(nn.Module):
     """DeepLOB convolutional + Inception front end: (batch, T, 40) -> (batch, T, 192)."""
 
-    def __init__(self, conv_channels=32, inception_channels=64):  # 32, 64 from og paper
+    def __init__(self, conv_channels=32, inception_channels=64):  # 32, 64 as in the DeepLOB authors' code
         super().__init__()
         self.out_channels = inception_channels * 3  # 3 inception branches (inp1, inp2, inp3), each outputting 64 channels (64 * 3 = 192)
 
