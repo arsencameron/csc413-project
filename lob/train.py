@@ -44,7 +44,7 @@ def train(model, loaders, args):
     checkpoint = Path(args.checkpoint_dir) / run_id / "best.pt"
     checkpoint.parent.mkdir(parents=True)
 
-    best = {"macro_f1": -1.0}
+    best, history = {"macro_f1": -1.0}, []
     for epoch in range(1, args.epochs + 1):
         model.train()
         loss_sum = 0.0
@@ -55,8 +55,10 @@ def train(model, loaders, args):
             optimizer.step()
             loss_sum += loss.item() * len(y)
         val = evaluate(model, val_loader, device)
-        print(f"epoch {epoch}/{args.epochs} train_loss={loss_sum / len(train_loader.dataset):.4f} "
-              f"val_loss={val['loss']:.4f} val_macro_f1={val['macro_f1']:.4f}")
+        history.append({"epoch": epoch, "train_loss": loss_sum / len(train_loader.dataset),
+                        "val_loss": val["loss"], "val_macro_f1": val["macro_f1"]})
+        print(f"epoch {epoch}/{args.epochs} train_loss={history[-1]['train_loss']:.4f} "
+              f"val_loss={val['loss']:.4f} val_macro_f1={val['macro_f1']:.4f}", flush=True)
         if val["macro_f1"] > best["macro_f1"]:
             best = {**val, "epoch": epoch}
             torch.save(model.state_dict(), checkpoint)
@@ -66,7 +68,7 @@ def train(model, loaders, args):
     print(f"best epoch {best['epoch']}: test_macro_f1={test['macro_f1']:.4f} test_accuracy={test['accuracy']:.4f}")
 
     record = {"run_id": run_id, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              **vars(args), "val": best, "test": test, "checkpoint": str(checkpoint),
+              **vars(args), "val": best, "test": test, "history": history, "checkpoint": str(checkpoint),
               "git": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                                     capture_output=True, text=True).stdout.strip()}
     Path(args.results_file).parent.mkdir(parents=True, exist_ok=True)
