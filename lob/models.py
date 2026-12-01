@@ -2,6 +2,8 @@
 import torch
 from torch import nn
 
+MAX_T = 512  # longest window the position table supports
+
 
 class LastSnapshotLinear(nn.Module):
     """Linear classifier on the most recent snapshot only."""
@@ -87,4 +89,22 @@ class DeepLOB(nn.Module):
         return self.classifier(out[:, -1, :])  # (batch, 3)
 
 
-MODELS = {"linear": LastSnapshotLinear, "deeplob": DeepLOB}
+class DeepLOBTransformer(nn.Module):
+    """Same CNN + Inception front end as DeepLOB, with a Transformer encoder in place of the LSTM."""
+
+    def __init__(self, d_model=64, heads=4, layers=2, dropout=0.1):
+        super().__init__()
+        self.frontend = DeepLOBFrontEnd()
+        self.project = nn.Linear(self.frontend.out_channels, d_model)
+        self.position = nn.Parameter(torch.randn(MAX_T, d_model) * 0.02)
+        layer = nn.TransformerEncoderLayer(d_model, heads, dim_feedforward=2 * d_model,
+                                           dropout=dropout, batch_first=True, norm_first=True)
+        self.encoder = nn.TransformerEncoder(layer, layers, norm=nn.LayerNorm(d_model), enable_nested_tensor=False)
+        self.classifier = nn.Linear(d_model, 3)
+
+    def forward(self, x):
+        h = self.project(self.frontend(x)) + self.position[-x.shape[1]:]  # (batch, T, d_model)
+        return self.classifier(self.encoder(h)[:, -1])                    # read the last time step
+
+
+MODELS = {"linear": LastSnapshotLinear, "deeplob": DeepLOB, "transformer": DeepLOBTransformer}
