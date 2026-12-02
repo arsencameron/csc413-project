@@ -4,11 +4,9 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 
-# raw dataset and model weights stay out of git; the cleaned dataset and the original zip are tracked
+# data and model weights stay out of git; `python -m lob.build_data` recreates the data
 data/*
 !data/.gitkeep
-!data/fi2010.npz
-!data/fi2010_raw.zip
 checkpoints/
 *.pt
 logs/

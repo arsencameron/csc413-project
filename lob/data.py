@@ -36,6 +36,8 @@ def make_loaders(T=100, k=10, batch_size=64, seed=42, path=DATA_FILE):
     if k not in HORIZONS:
         raise ValueError(f"k must be one of {HORIZONS}")
 
+    if not Path(path).exists():
+        raise FileNotFoundError(f"{path} is missing; run `python -m lob.build_data` first")
     data = np.load(path)
     stock, day, split = data["stock"], data["day"], data["split"]
     x = np.stack([data[c] for c in BOOK_COLS], axis=1).astype(np.float64)
