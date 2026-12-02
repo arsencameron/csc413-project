@@ -6,6 +6,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.patches import FancyBboxPatch
+
+from lob.models import MODELS
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results" / "runs.jsonl"
@@ -30,8 +33,58 @@ def save(fig, name):
     plt.close(fig)
 
 
+def architecture():
+    """Both models as one diagram: the shared CNN front end, then the LSTM or the Transformer encoder."""
+    count = lambda *parts: f"{sum(p.numel() for part in parts for p in (part.parameters() if hasattr(part, 'parameters') else [part])):,} parameters"
+    deeplob, transformer = MODELS["deeplob"](), MODELS["transformer"]()
+    f = deeplob.frontend
+    trunk = [("Input window", "T snapshots x 40 features: 10 levels of ask and bid, price and volume", "shape T x 40"),
+             ("Convolution block 1", "1x2 conv with stride 2 pairs each price with its volume, then two 4x1 convs over time",
+              f"32 x T x 20, {count(f.conv1)}"),
+             ("Convolution block 2", "1x2 conv with stride 2 pairs ask with bid at each level, then two 4x1 convs over time",
+              f"32 x T x 10, {count(f.conv2)}"),
+             ("Convolution block 3", "1x10 conv merges the 10 levels, then two 4x1 convs over time", f"32 x T x 1, {count(f.conv3)}"),
+             ("Inception module", "three branches of 64 filters (1x1 then 3x1, 1x1 then 5x1, max-pool then 1x1), concatenated",
+              f"T x 192, {count(f.inp1, f.inp2, f.inp3)}")]
+    heads = {"deeplob": [("LSTM", "64 hidden units, one layer", f"T x 64, {count(deeplob.lstm)}"),
+                         ("Last time step", "hidden state after the final snapshot", "64"),
+                         ("Linear classifier", "down, stationary, up", f"3 logits, {count(deeplob.classifier)}")],
+             "transformer": [("Projection + position", "linear 192 to 64, plus learned positions",
+                              f"T x 64, {count(transformer.project, transformer.position)}"),
+                             ("Transformer encoder", "2 layers, 4 heads, width 64, dropout 0.1", f"T x 64, {count(transformer.encoder)}"),
+                             ("Last time step + linear classifier", "down, stationary, up", f"3 logits, {count(transformer.classifier)}")]}
+    totals = {"deeplob": count(deeplob), "transformer": count(transformer)}
+
+    fig, ax = plt.subplots(figsize=(WIDTH, 6.6))
+    ax.set(xlim=(0, 10), ylim=(-0.5, 10)); ax.axis("off")
+    step, height = 1.2, 0.95
+
+    def box(x, y, width, title, body, shape, color="0.25"):
+        ax.add_patch(FancyBboxPatch((x - width / 2, y - height / 2), width, height, boxstyle="round,pad=0.02,rounding_size=0.08",
+                                    fc="white", ec=color, lw=1.1))
+        ax.text(x, y + 0.26, title, ha="center", va="center", weight="bold", fontsize=7.5, color=color)
+        ax.text(x, y - 0.02, body, ha="center", va="center", fontsize=6.3)
+        ax.text(x, y - 0.29, shape, ha="center", va="center", fontsize=6.3, color="0.35", style="italic")
+
+    arrow = lambda x0, y0, x1, y1: ax.annotate("", (x1, y1 + height / 2 + 0.03), (x0, y0 - height / 2 - 0.03),
+                                               arrowprops={"arrowstyle": "->", "color": "0.3", "lw": 0.9})
+    ys = [9.4 - i * step for i in range(len(trunk))]
+    for i, (y, layer) in enumerate(zip(ys, trunk)):
+        box(5, y, 9.4, *layer)
+        if i:
+            arrow(5, ys[i - 1], 5, y)
+    for x, m in zip((2.5, 7.5), heads):
+        for i, layer in enumerate(heads[m]):
+            y = ys[-1] - (i + 1) * step - 0.15
+            box(x, y, 4.7, *layer, color=COLORS[m])
+            arrow(5 if i == 0 else x, ys[-1] if i == 0 else y + step, x, y)
+        ax.text(x, y - 0.8, f"{NAMES[m]}\n{totals[m]} in total", ha="center", va="center", weight="bold", fontsize=7.5, color=COLORS[m])
+    save(fig, "architecture")
+
+
 def main():
     FIGURES.mkdir(parents=True, exist_ok=True)
+    architecture()
     runs = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
     deep = [r for r in runs if "history" in r and r["epochs"] == EPOCHS and r["seed"] == SEED and r["model"] in NAMES]
     grid = {(r["model"], r["T"], r["k"]): r for r in deep if r["lr"] == LR}
