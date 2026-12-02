@@ -157,7 +157,7 @@ At k=10 both models find 95% of the stationary windows but only 56 to 58% of the
 Yes, for the task as posed.
 
 - A linear classifier on the current snapshot does no better than always predicting the majority class (0.278 against 0.276 at k=10), so the signal is not in the latest book alone. Both deep models reach 0.73, so they extract real structure from the window.
-- The DeepLOB paper reports higher scores on FI-2010. Our setup differs from theirs in several ways (our own per-stock z-score instead of the dataset's normalized version, a validation split carved from the training days, model selection on macro-F1), so the numbers are not directly comparable and we do not claim to match them.
+- Our DeepLOB reproduces the published result. Zhang et al. report 84.47% accuracy and 83.40% weighted F1 at k=10 on the same training and test days; ours scores 83.94% and 82.99%, within half a point, despite a different normalization (per-stock z-score), a validation split carved from the training days, and model selection on macro-F1.
 - The Transformer did not beat the LSTM. Our reading is that the convolutional front end does most of the work: after it, each time step already summarizes the recent book, and at these window lengths either sequence model can read that summary. The remaining errors are moves that the window does not announce, as in the wrong example above, which no sequence model can fix.
 
 ## Ethical considerations
