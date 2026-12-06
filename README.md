@@ -183,7 +183,9 @@ python -m lob.build_data
 ```bash
 python -m lob.grid --models deeplob transformer --device cuda
 python -m lob.majority --k 10
+python -m lob.majority --k 100
 python -m lob.train --model linear --T 100 --k 10 --epochs 5
+python -m lob.train --model linear --T 100 --k 100 --epochs 5
 python -m lob.report
 python -m lob.examples
 ```
